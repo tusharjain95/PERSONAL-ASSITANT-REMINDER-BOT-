@@ -1,0 +1,688 @@
+const TOKEN = 'YOUR_TELEGRAM_BOT_TOKEN'; // ⚠️ Replace with your BotFather token
+const AUTHORIZED_USERS = [123456789]; // ⚠️ Replace with your actual numeric Chat ID(s)
+const REMINDERS_SHEET = 'Reminders';
+const LISTS_SHEET = 'Lists';
+
+// 1. Webhook Endpoint: Main router for incoming communication pipelines
+function doPost(e) {
+  try {
+    const data = JSON.parse(e.postData.contents);
+    
+    // Handle Interactive Callback Button Click Events
+    if (data.callback_query) {
+      // Gatekeeper: Reject unauthorized button clicks
+      if (!AUTHORIZED_USERS.includes(data.callback_query.message.chat.id)) return;
+      handleCallback(data.callback_query);
+      return;
+    }
+    
+    if (!data.message) return;
+    const chatId = data.message.chat.id;
+    
+    // 🔥 THE GATEKEEPER: Stop execution if the sender is not on the whitelist
+    if (!AUTHORIZED_USERS.includes(chatId)) {
+      Logger.log("Unauthorized access attempt from Chat ID: " + chatId);
+      return; 
+    }
+    
+    const text = data.message.text || '';
+    
+    // Interceptor: Intercepts active text-prompt replies for custom reschedules
+    if (data.message.reply_to_message) {
+      handleReplyPrompt(chatId, data.message);
+      return;
+    }
+    
+    const lowerText = text.toLowerCase();
+    
+    // Command Router
+    if (lowerText.startsWith('/start')) {
+      sendWelcomeMessage(chatId);
+      return;
+    }
+    
+    if (lowerText.startsWith('/list')) {
+      handleListCommand(chatId, text);
+      return;
+    }
+    
+    if (lowerText.startsWith('/pending')) {
+      handlePendingCommand(chatId);
+      return;
+    }
+
+    if (lowerText.startsWith('/delete')) {
+      handleDeleteCommand(chatId, text);
+      return;
+    }
+
+    if (lowerText.startsWith('/edit')) {
+      handleEditCommand(chatId, text);
+      return;
+    }
+    
+    if (lowerText.startsWith('/remind')) {
+      handleRemindCommand(chatId, text);
+      return;
+    }
+    
+  } catch (error) {
+    Logger.log("Critical execution error inside doPost: " + error.toString());
+  }
+}
+
+// 2. Command Parsers & Verification Logic
+function handleRemindCommand(chatId, text) {
+  const rawArgs = text.replace(/\/remind/i, '').trim();
+  const args = rawArgs.split(' ');
+  const firstArg = args[0].toLowerCase();
+  
+  if (!rawArgs || args.length === 0) {
+    sendText(chatId, "⚠️ *Incomplete Parameters.* Send `/start` to review proper formatting rules.");
+    return;
+  }
+  
+  let targetTime;
+  let frequency = 'once';
+  let message = '';
+  
+  const frequencies = ['daily', 'monthly', 'quarterly', 'halfyearly', 'yearly'];
+  
+  if (frequencies.includes(firstArg)) {
+    frequency = firstArg;
+    
+    // Check if the next parameter is a custom start date (contains dash or slash)
+    const isCustomStartDate = args[1] && args[1].match(/[-/]/);
+    
+    if (isCustomStartDate) {
+      // Deferred start
+      const dateArg = args[1];
+      const timeArg = args[2];
+      message = args.slice(3).join(' ');
+      
+      if (!dateArg || !timeArg || !message || !timeArg.includes(':')) {
+        sendText(chatId, "⚠️ *Format Error.*\nUse: `/remind [frequency] [DD-MM-YYYY] [HH:MM] [message]`");
+        return;
+      }
+      
+      const dateParts = dateArg.split(/[-/]/);
+      if (dateParts.length !== 3) {
+        sendText(chatId, "⚠️ *Validation Failed.* Use `DD-MM-YYYY` or `DD/MM/YYYY` format.");
+        return;
+      }
+      
+      const day = parseInt(dateParts[0]);
+      const month = parseInt(dateParts[1]) - 1;
+      const year = parseInt(dateParts[2]);
+      const [hrs, mins] = timeArg.split(':').map(Number);
+      
+      targetTime = new Date(year, month, day, hrs, mins, 0, 0);
+      
+      if (targetTime.getTime() <= new Date().getTime()) {
+        sendText(chatId, "⚠️ *Validation Failed.* Your custom start date and time has already passed.");
+        return;
+      }
+      
+    } else {
+      // Immediate baseline
+      const timeArg = args[1]; 
+      message = args.slice(2).join(' ');
+      
+      if (!timeArg || !timeArg.includes(':') || !message) {
+        sendText(chatId, "⚠️ *Format Error.*\nUse: `/remind [frequency] [HH:MM] [message]`");
+        return;
+      }
+      
+      const [hrs, mins] = timeArg.split(':').map(Number);
+      const now = new Date();
+      targetTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hrs, mins, 0, 0);
+      
+      if (targetTime.getTime() <= now.getTime()) {
+        targetTime = getNextOccurrence(frequency, targetTime);
+      }
+    }
+    
+    if (isNaN(targetTime.getTime())) {
+      sendText(chatId, "⚠️ *Validation Failed.* Double check your numbers.");
+      return;
+    }
+    
+  } else if (firstArg === 'date') {
+    // Specific Calendar Target
+    const dateArg = args[1]; 
+    const timeArg = args[2]; 
+    message = args.slice(3).join(' ');
+    
+    if (!dateArg || !timeArg || !message) {
+      sendText(chatId, "⚠️ *Format Error.*\nUse: `/remind date [DD-MM-YYYY] [HH:MM] [message]`");
+      return;
+    }
+    
+    const dateParts = dateArg.split(/[-/]/);
+    if (dateParts.length !== 3) {
+      sendText(chatId, "⚠️ *Validation Failed.* Please use `DD-MM-YYYY` format.");
+      return;
+    }
+    
+    const day = parseInt(dateParts[0]);
+    const month = parseInt(dateParts[1]) - 1; 
+    const year = parseInt(dateParts[2]);
+    
+    const [hrs, mins] = timeArg.split(':').map(Number);
+    targetTime = new Date(year, month, day, hrs, mins, 0, 0);
+    
+    if (isNaN(targetTime.getTime())) {
+      sendText(chatId, "⚠️ *Validation Failed.* Double check your numbers.");
+      return;
+    }
+  } else {
+    // Relative Countdown
+    const minutes = parseInt(firstArg);
+    message = args.slice(1).join(' ');
+    
+    if (isNaN(minutes) || !message) {
+      sendText(chatId, "⚠️ *Format Error.*\nUse: `/remind [minutes] [message]`");
+      return;
+    }
+    targetTime = new Date(new Date().getTime() + minutes * 60000);
+  }
+  
+  const reminderId = 'R_' + new Date().getTime();
+  const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+  sheet.appendRow([reminderId, chatId, targetTime.getTime(), message, 'Pending', frequency]);
+  
+  let cDay = String(targetTime.getDate()).padStart(2, '0');
+  let cMonth = String(targetTime.getMonth() + 1).padStart(2, '0');
+  let cYear = targetTime.getFullYear();
+  let cHours = String(targetTime.getHours()).padStart(2, '0');
+  let cMins = String(targetTime.getMinutes()).padStart(2, '0');
+  
+  sendText(chatId, `⏰ *Reminder Scheduled!*\nTask: "${message}"\nType: ${frequency.toUpperCase()}\nNext Run: ${cDay}-${cMonth}-${cYear} ${cHours}:${cMins}`);
+}
+
+function handleListCommand(chatId, text) {
+  const rawArgs = text.replace(/^\/lists?\s*/i, '').trim();
+  const sheet = getOrCreateSheet(LISTS_SHEET, ['Chat ID', 'List Name', 'Item']);
+  
+  // Directory Check
+  if (!rawArgs) {
+    const data = sheet.getDataRange().getValues();
+    let userLists = new Set(); 
+    
+    for (let i = 1; i < data.length; i++) {
+      if (data[i][0] == chatId) {
+        userLists.add(data[i][1].toLowerCase());
+      }
+    }
+    
+    if (userLists.size === 0) {
+      sendText(chatId, "📭 You don't have any active lists.");
+    } else {
+      let listArray = Array.from(userLists).map(name => `• ${name.toUpperCase()}`);
+      sendText(chatId, `📂 *Your Current Lists:*\n\n${listArray.join('\n')}\n\n👉 View a list: \`/list [Name]\`\n👉 Delete a list: \`/delete [Name]\``);
+    }
+    return;
+  }
+  
+  let listName = '';
+  let itemString = '';
+  
+  if (rawArgs.includes(':')) {
+    const parts = rawArgs.split(':');
+    listName = parts[0].trim().toLowerCase();
+    itemString = parts.slice(1).join(':').trim();
+  } else {
+    listName = rawArgs.toLowerCase();
+  }
+  
+  if (itemString) {
+    // 🔥 THE APPEND LOGIC IS HERE: Split by comma and append items to the bottom of the sheet
+    const itemsToAdd = itemString.split(',').map(item => item.trim()).filter(item => item.length > 0);
+    
+    if (itemsToAdd.length === 0) {
+      sendText(chatId, "⚠️ *Format Error.* No valid items detected after the colon.");
+      return;
+    }
+    
+    itemsToAdd.forEach(item => {
+      sheet.appendRow([chatId, listName, item]); // Appends to the database dynamically
+    });
+    
+    const confirmationList = itemsToAdd.map(item => `• ${item}`).join('\n');
+    sendText(chatId, `✅ Successfully added to your *${listName}* list:\n\n${confirmationList}`);
+    
+  } else {
+    // Recall Logic
+    const data = sheet.getDataRange().getValues();
+    let items = [];
+    for (let i = 1; i < data.length; i++) {
+      if (data[i][0] == chatId && data[i][1].toLowerCase() === listName) {
+        items.push(`• ${data[i][2]}`);
+      }
+    }
+    
+    if (items.length === 0) {
+      sendText(chatId, `📂 The list *"${listName}"* is currently empty.`);
+    } else {
+      sendText(chatId, `📋 *List: ${listName.toUpperCase()}*\n\n${items.join('\n')}`);
+    }
+  }
+}
+
+function handleEditCommand(chatId, text) {
+  const rawArgs = text.replace(/^\/edit\s*/i, '').trim();
+  
+  if (!rawArgs.includes(':') || !rawArgs.includes('->')) {
+    sendText(chatId, "⚠️ *Format Error.*\nUse: `/edit [List Name] : [Old Item] -> [New Item]`\n_Example: /edit tasks : Check emails -> Check firm emails_");
+    return;
+  }
+  
+  const parts = rawArgs.split(':');
+  const listName = parts[0].trim().toLowerCase();
+  
+  const itemParts = parts.slice(1).join(':').split('->');
+  
+  if (itemParts.length < 2) {
+    sendText(chatId, "⚠️ *Format Error.* Make sure you include the `->` arrow between the old and new text.");
+    return;
+  }
+  
+  const oldItem = itemParts[0].trim().toLowerCase();
+  const newItem = itemParts.slice(1).join('->').trim();
+  
+  const sheet = getOrCreateSheet(LISTS_SHEET, ['Chat ID', 'List Name', 'Item']);
+  const data = sheet.getDataRange().getValues();
+  let editedCount = 0;
+  
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] == chatId && data[i][1].toLowerCase() === listName && data[i][2].toLowerCase() === oldItem) {
+      sheet.getRange(i + 1, 3).setValue(newItem); 
+      editedCount++;
+      break; 
+    }
+  }
+  
+  if (editedCount > 0) {
+    sendText(chatId, `✅ Item updated successfully in *${listName}*:\n"_${newItem}_"`);
+  } else {
+    sendText(chatId, `❌ Could not find "_${oldItem}_" in the *${listName}* list. Check spelling and try again.`);
+  }
+}
+
+function handlePendingCommand(chatId) {
+  const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+  const data = sheet.getDataRange().getValues();
+  let pendingList = [];
+
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][1] == chatId && data[i][4] === 'Pending') {
+      pendingList.push({
+        id: data[i][0], 
+        time: parseInt(data[i][2]),
+        message: data[i][3],
+        frequency: data[i][5]
+      });
+    }
+  }
+
+  if (pendingList.length === 0) {
+    sendText(chatId, "📭 You have no pending reminders.");
+    return;
+  }
+
+  pendingList.sort((a, b) => a.time - b.time);
+
+  let responseText = "⏳ PENDING REMINDERS:\n\n";
+  
+  pendingList.forEach(item => {
+    let dateObj = new Date(item.time);
+    let day = String(dateObj.getDate()).padStart(2, '0');
+    let month = String(dateObj.getMonth() + 1).padStart(2, '0');
+    let year = dateObj.getFullYear();
+    let hours = String(dateObj.getHours()).padStart(2, '0');
+    let mins = String(dateObj.getMinutes()).padStart(2, '0');
+    
+    let timeStr = `${day}-${month}-${year} ${hours}:${mins}`;
+    let freqStr = item.frequency !== 'once' ? ` (Repeat: ${item.frequency})` : '';
+    
+    responseText += `• [${timeStr}] ${item.message}${freqStr}\n  └ 🗑️ /delete_${item.id}\n\n`;
+  });
+
+  UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: chatId, text: responseText })
+  });
+}
+
+function handleDeleteCommand(chatId, text) {
+  const rawArgs = text.replace(/^\/delete[_ ]?/i, '').trim();
+  
+  if (!rawArgs) {
+    sendText(chatId, "⚠️ *Format Error.*\n• Delete Reminder: Tap the link in `/pending`\n• Delete List: `/delete [List Name]`\n• Delete List Item: `/delete [List Name] : [Item Text]`");
+    return;
+  }
+
+  // Deleting Reminders
+  if (rawArgs.toUpperCase().startsWith('R_')) {
+    const rId = rawArgs.toUpperCase();
+    const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+    const data = sheet.getDataRange().getValues();
+    
+    for (let i = data.length - 1; i >= 1; i--) {
+      if (data[i][0] === rId && data[i][1] == chatId) {
+        sheet.deleteRow(i + 1);
+        sendText(chatId, `🗑️ *Reminder Deleted successfully.*`);
+        return;
+      }
+    }
+    sendText(chatId, `❌ Reminder not found or already deleted.`);
+    return;
+  }
+
+  // Deleting Lists/Items
+  const sheet = getOrCreateSheet(LISTS_SHEET, ['Chat ID', 'List Name', 'Item']);
+  const data = sheet.getDataRange().getValues();
+  let deletedCount = 0;
+
+  if (rawArgs.includes(':')) {
+    const parts = rawArgs.split(':');
+    const listName = parts[0].trim().toLowerCase();
+    const itemText = parts.slice(1).join(':').trim().toLowerCase();
+
+    for (let i = data.length - 1; i >= 1; i--) {
+      if (data[i][0] == chatId && data[i][1].toLowerCase() === listName && data[i][2].toLowerCase() === itemText) {
+        sheet.deleteRow(i + 1);
+        deletedCount++;
+        break; 
+      }
+    }
+    
+    if (deletedCount > 0) {
+      sendText(chatId, `🗑️ Item deleted from your *${listName}* list.`);
+    } else {
+      sendText(chatId, `❌ Could not find that exact item in *${listName}*.`);
+    }
+
+  } else {
+    const listName = rawArgs.toLowerCase();
+    
+    for (let i = data.length - 1; i >= 1; i--) {
+      if (data[i][0] == chatId && data[i][1].toLowerCase() === listName) {
+        sheet.deleteRow(i + 1);
+        deletedCount++;
+      }
+    }
+    
+    if (deletedCount > 0) {
+      sendText(chatId, `💥 Nuke successful: The entire *${listName}* list (${deletedCount} items) has been permanently deleted.`);
+    } else {
+      sendText(chatId, `❌ List *${listName}* not found.`);
+    }
+  }
+}
+
+// 3. Automated Check Loop Pipeline
+function checkReminders() {
+  const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+  const data = sheet.getDataRange().getValues();
+  const now = new Date().getTime();
+  
+  for (let i = 1; i < data.length; i++) {
+    const rId = data[i][0];
+    const chatId = data[i][1];
+    const targetTime = parseInt(data[i][2]);
+    const message = data[i][3];
+    const status = data[i][4];
+    const frequency = data[i][5];
+    
+    if (status === 'Pending' && now >= targetTime) {
+      sendInlineKeyboard(chatId, `🔔 *REMINDER:* ${message}`, rId);
+      
+      const rowNum = i + 1;
+      if (frequency === 'once') {
+        sheet.getRange(rowNum, 5).setValue('Fired');
+      } else {
+        const nextTime = getNextOccurrence(frequency, new Date(targetTime));
+        sheet.getRange(rowNum, 3).setValue(nextTime.getTime());
+      }
+    }
+  }
+}
+
+// 4. Callback Resolution
+function handleCallback(callback) {
+  const callbackData = callback.data;
+  const chatId = callback.message.chat.id;
+  const messageId = callback.message.message_id;
+  
+  const parts = callbackData.split('_');
+  const action = parts[0]; 
+  const rId = parts[1] + '_' + parts[2]; 
+  
+  const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+  const data = sheet.getDataRange().getValues();
+  let rowIndex = -1;
+  
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] === rId) {
+      rowIndex = i + 1;
+      break;
+    }
+  }
+  
+  answerCallback(callback.id);
+  
+  if (rowIndex === -1) {
+    editMessageText(chatId, messageId, "❌ Reminder could not be found or was deleted from database.");
+    return;
+  }
+  
+  const originalMessage = data[rowIndex - 1][3];
+  
+  if (action === 'done') {
+    sheet.getRange(rowIndex, 5).setValue('Completed');
+    editMessageText(chatId, messageId, `✅ *Completed:* ${originalMessage}`);
+  } else if (action === 'resch') {
+    const minsToDelay = parseInt(parts[3]);
+    const newTime = new Date(new Date().getTime() + minsToDelay * 60000);
+    
+    sheet.getRange(rowIndex, 3).setValue(newTime.getTime());
+    sheet.getRange(rowIndex, 5).setValue('Pending');
+    
+    editMessageText(chatId, messageId, `⏳ *Rescheduled for +${minsToDelay}m:* ${originalMessage}`);
+  } else if (action === 'custom') {
+    sendForceReply(chatId, `✏️ [ID: ${rId}] Enter minutes to delay (e.g. 60) OR a new date/time (DD-MM-YYYY HH:MM):`);
+    editMessageText(chatId, messageId, `⏳ Processing custom reschedule adjustment for: "${originalMessage}"`);
+  }
+}
+
+// 5. Force-Reply
+function handleReplyPrompt(chatId, messageObj) {
+  const replyText = messageObj.reply_to_message.text || '';
+  const userInput = messageObj.text.trim();
+  
+  const idMatch = replyText.match(/\[ID:\s*(R_\d+)\]/);
+  if (!idMatch) return;
+  
+  const rId = idMatch[1];
+  
+  const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+  const data = sheet.getDataRange().getValues();
+  let rowIndex = -1;
+  
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] === rId) {
+      rowIndex = i + 1;
+      break;
+    }
+  }
+  
+  if (rowIndex === -1) {
+    sendText(chatId, "❌ Target spreadsheet data row tracking vector was dropped.");
+    return;
+  }
+  
+  const originalMessage = data[rowIndex - 1][3];
+  let newTime;
+
+  if (userInput.includes('-') || userInput.includes('/')) {
+    const args = userInput.split(' ');
+    const dateArg = args[0];
+    const timeArg = args[1];
+    
+    if (!dateArg || !timeArg || !timeArg.includes(':')) {
+      sendText(chatId, "⚠️ *Format Error.* Please use `DD-MM-YYYY HH:MM` or provide just minutes.");
+      return;
+    }
+    
+    const dateParts = dateArg.split(/[-/]/);
+    if (dateParts.length !== 3) {
+      sendText(chatId, "⚠️ *Validation Failed.* Use `DD-MM-YYYY` format.");
+      return;
+    }
+    
+    const day = parseInt(dateParts[0]);
+    const month = parseInt(dateParts[1]) - 1; 
+    const year = parseInt(dateParts[2]);
+    const [hrs, mins] = timeArg.split(':').map(Number);
+    
+    newTime = new Date(year, month, day, hrs, mins, 0, 0);
+    
+    if (isNaN(newTime.getTime()) || newTime.getTime() <= new Date().getTime()) {
+      sendText(chatId, "⚠️ *Validation Failed.* Please provide a valid *future* date and time.");
+      return;
+    }
+    
+  } else {
+    const minsToDelay = parseInt(userInput);
+    if (isNaN(minsToDelay) || minsToDelay <= 0) {
+      sendText(chatId, "⚠️ *Invalid Entry.* Provide either numbers (minutes) or a `DD-MM-YYYY HH:MM` timestamp.");
+      return;
+    }
+    newTime = new Date(new Date().getTime() + minsToDelay * 60000);
+  }
+  
+  sheet.getRange(rowIndex, 3).setValue(newTime.getTime());
+  sheet.getRange(rowIndex, 5).setValue('Pending');
+  
+  let confirmDay = String(newTime.getDate()).padStart(2, '0');
+  let confirmMonth = String(newTime.getMonth() + 1).padStart(2, '0');
+  let confirmYear = newTime.getFullYear();
+  let confirmHours = String(newTime.getHours()).padStart(2, '0');
+  let confirmMins = String(newTime.getMinutes()).padStart(2, '0');
+  
+  sendText(chatId, `⏳ *Rescheduled Successfully!*\nTask: "${originalMessage}"\nNew Target: ${confirmDay}-${confirmMonth}-${confirmYear} ${confirmHours}:${confirmMins}`);
+}
+
+// 6. Recurrence Engine
+function getNextOccurrence(frequency, currentRunDate) {
+  let next = new Date(currentRunDate.getTime());
+  switch (frequency) {
+    case 'daily': next.setDate(next.getDate() + 1); break;
+    case 'monthly': next.setMonth(next.getMonth() + 1); break;
+    case 'quarterly': next.setMonth(next.getMonth() + 3); break;
+    case 'halfyearly': next.setMonth(next.getMonth() + 6); break;
+    case 'yearly': next.setFullYear(next.getFullYear() + 1); break;
+  }
+  return next;
+}
+
+// 7. Core API Network Layer
+function sendText(chatId, text) {
+  UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: chatId, text: text, parse_mode: 'Markdown' })
+  });
+}
+
+function sendInlineKeyboard(chatId, text, reminderId) {
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: "✅ Done", callback_data: `done_${reminderId}` },
+        { text: "⏳ +15m", callback_data: `resch_${reminderId}_15` },
+        { text: "⏳ +1h", callback_data: `resch_${reminderId}_60` },
+        { text: "⚙️ Custom", callback_data: `custom_${reminderId}` }
+      ]
+    ]
+  };
+  UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: chatId, text: text, parse_mode: 'Markdown', reply_markup: keyboard })
+  });
+}
+
+function editMessageText(chatId, messageId, newText) {
+  UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/editMessageText`, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: chatId, message_id: messageId, text: newText, parse_mode: 'Markdown' })
+  });
+}
+
+function answerCallback(callbackId) {
+  UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/answerCallbackQuery`, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ callback_query_id: callbackId })
+  });
+}
+
+function sendForceReply(chatId, text) {
+  UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: chatId, text: text, reply_markup: { force_reply: true, selective: true } })
+  });
+}
+
+function sendWelcomeMessage(chatId) {
+  const msg = "🚀 *Welcome to your Personal Assistant Bot!*\n\n" +
+              "All commands are case-insensitive.\n\n" +
+              "--- \n\n" +
+              "📋 *View Dashboard:*\n" +
+              "Send `/pending` to view upcoming tasks (tap the 🗑️ link beneath any task to delete it).\n\n" +
+              "⏱️ *1. One-Off Reminders (Minutes)*\n" +
+              "Syntax: `/remind [minutes] [message]`\n" +
+              "└ _Ex: /remind 15 Take pizza out_\n\n" +
+              "📅 *2. One-Off Reminders (Specific Date)*\n" +
+              "Syntax: `/remind date [DD-MM-YYYY] [HH:MM] [message]`\n" +
+              "└ _Ex: /remind date 30-05-2026 15:00 Call client_\n\n" +
+              "🔄 *3. Repeating Reminders*\n" +
+              "Frequencies: `daily`, `monthly`, `quarterly`, `halfyearly`, `yearly`.\n" +
+              "• *Immediate Start:*\n" +
+              "  `/remind [frequency] [HH:MM] [message]`\n" +
+              "• *Deferred Start:*\n" +
+              "  `/remind [frequency] [DD-MM-YYYY] [HH:MM] [message]`\n\n" +
+              "📋 *4. Named Lists (Multi-Word & Bulk)*\n" +
+              "• *View All Lists:* `/lists` or `/list`\n" +
+              "• *Add:* `/list [List Name] : [Item 1], [Item 2]`\n" +
+              "• *View:* `/list [List Name]`\n" +
+              "• *Edit:* `/edit [List Name] : [Old Item] -> [New Item]`\n" +
+              "• *Delete Item:* `/delete [List Name] : [Item]`\n" +
+              "• *Delete Whole List:* `/delete [List Name]`\n\n" +
+              "--- \n\n" +
+              "🕹️ *5. Interactive Alerts*\n" +
+              "When an alert drops, use buttons to mark it Done, delay by 15m/1h, or tap *Custom* to provide exact minutes or a new DD-MM-YYYY HH:MM date.";
+  sendText(chatId, msg);
+}
+
+// 8. Storage Integrity & Automation Initialization Helpers
+function getOrCreateSheet(name, headers) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    sheet.appendRow(headers);
+  }
+  return sheet;
+}
+
+function setWebhook() {
+  const webAppUrl = 'YOUR_DEPLOYED_WEB_APP_URL'; // ⚠️ Replace with your new deployment URL link
+  const response = UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/setWebhook?url=${webAppUrl}`);
+  Logger.log(response.getContentText());
+}
