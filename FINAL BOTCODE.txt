@@ -1,16 +1,17 @@
 const TOKEN = 'YOUR_TELEGRAM_BOT_TOKEN'; // ⚠️ Replace with your BotFather token
-const AUTHORIZED_USERS = [123456789]; // ⚠️ Replace with your actual numeric Chat ID(s)
+const AUTHORIZED_USERS = [123456789]; // ⚠️ Replace with your numeric Chat ID(s)
 const REMINDERS_SHEET = 'Reminders';
 const LISTS_SHEET = 'Lists';
 
-// 1. Webhook Endpoint: Main router for incoming communication pipelines
+// ==========================================
+// 1. WEBHOOK ENDPOINT & ROUTER
+// ==========================================
 function doPost(e) {
   try {
     const data = JSON.parse(e.postData.contents);
     
     // Handle Interactive Callback Button Click Events
     if (data.callback_query) {
-      // Gatekeeper: Reject unauthorized button clicks
       if (!AUTHORIZED_USERS.includes(data.callback_query.message.chat.id)) return;
       handleCallback(data.callback_query);
       return;
@@ -19,7 +20,7 @@ function doPost(e) {
     if (!data.message) return;
     const chatId = data.message.chat.id;
     
-    // 🔥 THE GATEKEEPER: Stop execution if the sender is not on the whitelist
+    // Gatekeeper: Stop execution if the sender is not on the whitelist
     if (!AUTHORIZED_USERS.includes(chatId)) {
       Logger.log("Unauthorized access attempt from Chat ID: " + chatId);
       return; 
@@ -35,43 +36,23 @@ function doPost(e) {
     
     const lowerText = text.toLowerCase();
     
-    // Command Router
-    if (lowerText.startsWith('/start')) {
-      sendWelcomeMessage(chatId);
-      return;
-    }
-    
-    if (lowerText.startsWith('/list')) {
-      handleListCommand(chatId, text);
-      return;
-    }
-    
-    if (lowerText.startsWith('/pending')) {
-      handlePendingCommand(chatId);
-      return;
-    }
-
-    if (lowerText.startsWith('/delete')) {
-      handleDeleteCommand(chatId, text);
-      return;
-    }
-
-    if (lowerText.startsWith('/edit')) {
-      handleEditCommand(chatId, text);
-      return;
-    }
-    
-    if (lowerText.startsWith('/remind')) {
-      handleRemindCommand(chatId, text);
-      return;
-    }
+    // Command Routers
+    if (lowerText.startsWith('/start')) { sendWelcomeMessage(chatId); return; }
+    if (lowerText.startsWith('/list')) { handleListCommand(chatId, text); return; }
+    if (lowerText.startsWith('/pending')) { handlePendingCommand(chatId); return; }
+    if (lowerText.startsWith('/delete')) { handleDeleteCommand(chatId, text); return; }
+    if (lowerText.startsWith('/edit')) { handleEditCommand(chatId, text); return; }
+    if (lowerText.startsWith('/setfreq')) { handleSetFreqCommand(chatId, text); return; }
+    if (lowerText.startsWith('/remind')) { handleRemindCommand(chatId, text); return; }
     
   } catch (error) {
     Logger.log("Critical execution error inside doPost: " + error.toString());
   }
 }
 
-// 2. Command Parsers & Verification Logic
+// ==========================================
+// 2. COMMAND PARSERS & LOGIC
+// ==========================================
 function handleRemindCommand(chatId, text) {
   const rawArgs = text.replace(/\/remind/i, '').trim();
   const args = rawArgs.split(' ');
@@ -86,12 +67,10 @@ function handleRemindCommand(chatId, text) {
   let frequency = 'once';
   let message = '';
   
-  const frequencies = ['daily', 'monthly', 'quarterly', 'halfyearly', 'yearly'];
+  const frequencies = ['daily', 'weekly', 'monthly', 'quarterly', 'halfyearly', 'yearly'];
   
   if (frequencies.includes(firstArg)) {
     frequency = firstArg;
-    
-    // Check if the next parameter is a custom start date (contains dash or slash)
     const isCustomStartDate = args[1] && args[1].match(/[-/]/);
     
     if (isCustomStartDate) {
@@ -107,7 +86,7 @@ function handleRemindCommand(chatId, text) {
       
       const dateParts = dateArg.split(/[-/]/);
       if (dateParts.length !== 3) {
-        sendText(chatId, "⚠️ *Validation Failed.* Use `DD-MM-YYYY` or `DD/MM/YYYY` format.");
+        sendText(chatId, "⚠️ *Validation Failed.* Use `DD-MM-YYYY` format.");
         return;
       }
       
@@ -167,8 +146,8 @@ function handleRemindCommand(chatId, text) {
     const day = parseInt(dateParts[0]);
     const month = parseInt(dateParts[1]) - 1; 
     const year = parseInt(dateParts[2]);
-    
     const [hrs, mins] = timeArg.split(':').map(Number);
+    
     targetTime = new Date(year, month, day, hrs, mins, 0, 0);
     
     if (isNaN(targetTime.getTime())) {
@@ -236,7 +215,6 @@ function handleListCommand(chatId, text) {
   }
   
   if (itemString) {
-    // 🔥 THE APPEND LOGIC IS HERE: Split by comma and append items to the bottom of the sheet
     const itemsToAdd = itemString.split(',').map(item => item.trim()).filter(item => item.length > 0);
     
     if (itemsToAdd.length === 0) {
@@ -245,7 +223,7 @@ function handleListCommand(chatId, text) {
     }
     
     itemsToAdd.forEach(item => {
-      sheet.appendRow([chatId, listName, item]); // Appends to the database dynamically
+      sheet.appendRow([chatId, listName, item]); 
     });
     
     const confirmationList = itemsToAdd.map(item => `• ${item}`).join('\n');
@@ -307,6 +285,34 @@ function handleEditCommand(chatId, text) {
   } else {
     sendText(chatId, `❌ Could not find "_${oldItem}_" in the *${listName}* list. Check spelling and try again.`);
   }
+}
+
+function handleSetFreqCommand(chatId, text) {
+  const args = text.replace(/\/setfreq/i, '').trim().split(' ');
+  const rId = args[0] ? args[0].toUpperCase() : '';
+  const newFreq = args[1] ? args[1].toLowerCase() : '';
+  
+  const validFrequencies = ['once', 'daily', 'weekly', 'monthly', 'quarterly', 'halfyearly', 'yearly'];
+  
+  if (!rId.startsWith('R_') || !validFrequencies.includes(newFreq)) {
+    sendText(chatId, "⚠️ *Format Error.*\nUse: `/setfreq [Reminder ID] [frequency]`\nValid: `once`, `daily`, `weekly`, `monthly`, `quarterly`, `halfyearly`, `yearly`");
+    return;
+  }
+  
+  const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
+  const data = sheet.getDataRange().getValues();
+  let found = false;
+  
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] === rId && data[i][1] == chatId) {
+      sheet.getRange(i + 1, 6).setValue(newFreq);
+      sendText(chatId, `🔄 *Frequency Updated:*\nTask: "${data[i][3]}"\nNew Frequency: ${newFreq.toUpperCase()}`);
+      found = true;
+      break;
+    }
+  }
+  
+  if (!found) sendText(chatId, "❌ Reminder ID not found.");
 }
 
 function handlePendingCommand(chatId) {
@@ -422,7 +428,9 @@ function handleDeleteCommand(chatId, text) {
   }
 }
 
-// 3. Automated Check Loop Pipeline
+// ==========================================
+// 3. AUTOMATION ENGINE & CALLBACKS
+// ==========================================
 function checkReminders() {
   const sheet = getOrCreateSheet(REMINDERS_SHEET, ['ID', 'Chat ID', 'Target Time', 'Message', 'Status', 'Frequency']);
   const data = sheet.getDataRange().getValues();
@@ -450,7 +458,6 @@ function checkReminders() {
   }
 }
 
-// 4. Callback Resolution
 function handleCallback(callback) {
   const callbackData = callback.data;
   const chatId = callback.message.chat.id;
@@ -497,7 +504,6 @@ function handleCallback(callback) {
   }
 }
 
-// 5. Force-Reply
 function handleReplyPrompt(chatId, messageObj) {
   const replyText = messageObj.reply_to_message.text || '';
   const userInput = messageObj.text.trim();
@@ -575,11 +581,11 @@ function handleReplyPrompt(chatId, messageObj) {
   sendText(chatId, `⏳ *Rescheduled Successfully!*\nTask: "${originalMessage}"\nNew Target: ${confirmDay}-${confirmMonth}-${confirmYear} ${confirmHours}:${confirmMins}`);
 }
 
-// 6. Recurrence Engine
 function getNextOccurrence(frequency, currentRunDate) {
   let next = new Date(currentRunDate.getTime());
   switch (frequency) {
     case 'daily': next.setDate(next.getDate() + 1); break;
+    case 'weekly': next.setDate(next.getDate() + 7); break; 
     case 'monthly': next.setMonth(next.getMonth() + 1); break;
     case 'quarterly': next.setMonth(next.getMonth() + 3); break;
     case 'halfyearly': next.setMonth(next.getMonth() + 6); break;
@@ -588,7 +594,9 @@ function getNextOccurrence(frequency, currentRunDate) {
   return next;
 }
 
-// 7. Core API Network Layer
+// ==========================================
+// 4. API NETWORK LAYER & HELPERS
+// ==========================================
 function sendText(chatId, text) {
   UrlFetchApp.fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
     method: 'post',
@@ -641,36 +649,24 @@ function sendForceReply(chatId, text) {
 
 function sendWelcomeMessage(chatId) {
   const msg = "🚀 *Welcome to your Personal Assistant Bot!*\n\n" +
-              "All commands are case-insensitive.\n\n" +
               "--- \n\n" +
-              "📋 *View Dashboard:*\n" +
-              "Send `/pending` to view upcoming tasks (tap the 🗑️ link beneath any task to delete it).\n\n" +
-              "⏱️ *1. One-Off Reminders (Minutes)*\n" +
-              "Syntax: `/remind [minutes] [message]`\n" +
-              "└ _Ex: /remind 15 Take pizza out_\n\n" +
-              "📅 *2. One-Off Reminders (Specific Date)*\n" +
-              "Syntax: `/remind date [DD-MM-YYYY] [HH:MM] [message]`\n" +
-              "└ _Ex: /remind date 30-05-2026 15:00 Call client_\n\n" +
-              "🔄 *3. Repeating Reminders*\n" +
-              "Frequencies: `daily`, `monthly`, `quarterly`, `halfyearly`, `yearly`.\n" +
-              "• *Immediate Start:*\n" +
-              "  `/remind [frequency] [HH:MM] [message]`\n" +
-              "• *Deferred Start:*\n" +
-              "  `/remind [frequency] [DD-MM-YYYY] [HH:MM] [message]`\n\n" +
-              "📋 *4. Named Lists (Multi-Word & Bulk)*\n" +
-              "• *View All Lists:* `/lists` or `/list`\n" +
-              "• *Add:* `/list [List Name] : [Item 1], [Item 2]`\n" +
-              "• *View:* `/list [List Name]`\n" +
-              "• *Edit:* `/edit [List Name] : [Old Item] -> [New Item]`\n" +
-              "• *Delete Item:* `/delete [List Name] : [Item]`\n" +
-              "• *Delete Whole List:* `/delete [List Name]`\n\n" +
-              "--- \n\n" +
-              "🕹️ *5. Interactive Alerts*\n" +
-              "When an alert drops, use buttons to mark it Done, delay by 15m/1h, or tap *Custom* to provide exact minutes or a new DD-MM-YYYY HH:MM date.";
+              "📋 *View Dashboard:* `/pending` (tap 🗑️ to delete)\n\n" +
+              "⏱️ *1. Reminders:*\n" +
+              "• `/remind [minutes] [message]`\n" +
+              "• `/remind date [DD-MM-YYYY] [HH:MM] [message]`\n" +
+              "• `/remind [frequency] [HH:MM] [message]` (daily, weekly, monthly, quarterly, halfyearly, yearly)\n" +
+              "• `/setfreq [Reminder ID] [frequency]` (Change repeat rate)\n\n" +
+              "📋 *2. Named Lists:*\n" +
+              "• `/lists` or `/list` (View Directory)\n" +
+              "• `/list [List Name] : [Item]` (Add/Append)\n" +
+              "• `/edit [List Name] : [Old] -> [New]` (Edit)\n" +
+              "• `/delete [List Name] : [Item]` (Delete Item)\n" +
+              "• `/delete [List Name]` (Delete List)\n\n" +
+              "🕹️ *3. Interactive Alerts:*\n" +
+              "Buttons: Done, +15m, +1h, Custom (supports dates/time).";
   sendText(chatId, msg);
 }
 
-// 8. Storage Integrity & Automation Initialization Helpers
 function getOrCreateSheet(name, headers) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sheet = ss.getSheetByName(name);
